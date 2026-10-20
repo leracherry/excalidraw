@@ -36,6 +36,10 @@ import {
   DEFAULT_ZOOM,
   TEXT_ALIGN,
   VERTICAL_ALIGN,
+  isMemberOf,
+  isRecord as isRecordLike,
+  toFiniteNumber,
+  toPositiveNumber,
 } from "@excalidraw/common";
 import {
   calculateFixedPointForNonElbowArrowBinding,
@@ -177,43 +181,6 @@ const handleOversizedLinearElements = <T extends ExcalidrawLinearElement>(
   };
 };
 
-// -----------------------------------------------------------------------------
-// value repair
-//
-// Imported data is untrusted (hand-edited files, other generators, older or
-// buggy versions), so instead of dropping elements with malformed properties,
-// we coerce what is salvageable and default the rest.
-// -----------------------------------------------------------------------------
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
-
-// the whole string must be the number, so that e.g. dates or lists of numbers
-// aren't truncated to their leading number. Each part can only match one way,
-// so that it runs in linear time on untrusted input
-const NUMERIC_STRING_RE =
-  /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?(?:px)?$/i;
-
-/** Also accepts numeric strings (e.g. `"20"` or `"20px"`). */
-const toFiniteNumber = (value: unknown): number | null => {
-  if (isFiniteNumber(value)) {
-    return value;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (NUMERIC_STRING_RE.test(trimmed)) {
-      const parsed = parseFloat(trimmed);
-      return isFiniteNumber(parsed) ? parsed : null;
-    }
-  }
-  return null;
-};
-
-const toPositiveNumber = (value: unknown): number | null => {
-  const number = toFiniteNumber(value);
-  return number !== null && number > 0 ? number : null;
-};
-
 /**
  * Numeric ids are coerced to strings so that references written with the
  * same numbers (containerId, bindings…) still resolve.
@@ -237,7 +204,10 @@ const restoreEnum = <T extends string>(
   value: unknown,
   allowed: readonly T[],
   defaultValue: T,
-): T => (allowed.includes(value as T) ? (value as T) : defaultValue);
+): T =>
+  typeof value === "string" && isMemberOf(allowed, value)
+    ? value
+    : defaultValue;
 
 const FILL_STYLES: readonly FillStyle[] = [
   "hachure",
@@ -257,7 +227,6 @@ const IMAGE_STATUSES: readonly ExcalidrawImageElement["status"][] = [
 
 /**
  * Accepts `[x, y]` and `{ x, y }` points, the latter used by some generators.
- * Always returns a new point, so that the input isn't shared.
  */
 const restorePoint = (point: unknown): LocalPoint | null => {
   if (isValidPoint(point)) {
@@ -265,7 +234,7 @@ const restorePoint = (point: unknown): LocalPoint | null => {
   }
   const [x, y] = Array.isArray(point)
     ? point
-    : isPlainObject(point)
+    : isRecordLike(point)
     ? [point.x, point.y]
     : [];
   const restoredX = toFiniteNumber(x);
@@ -408,10 +377,7 @@ const getStrokeWidthKey = (strokeWidth: unknown): StrokeWidthKey | null => {
 const restoreFreedrawStrokeOptions = (
   strokeOptions: unknown,
 ): { variability: StrokeVariability; streamline: number } => {
-  const options =
-    strokeOptions && typeof strokeOptions === "object"
-      ? (strokeOptions as { variability?: unknown; streamline?: unknown })
-      : null;
+  const options = isRecordLike(strokeOptions) ? strokeOptions : null;
 
   return {
     variability: restoreStrokeVariability(options?.variability, "variable"),
@@ -608,7 +574,7 @@ const restoreBoundElements = (
       }
       return acc;
     }
-    if (!isPlainObject(entry)) {
+    if (!isRecordLike(entry)) {
       return acc;
     }
     const id = restoreId(entry.id);
@@ -626,7 +592,7 @@ const restoreBoundElements = (
  * binding (see `repairBinding`).
  */
 const restorePointBinding = (binding: unknown): FixedPointBinding | null => {
-  if (!isPlainObject(binding)) {
+  if (!isRecordLike(binding)) {
     const elementId = restoreId(binding);
     return elementId ? ({ elementId } as FixedPointBinding) : null;
   }
@@ -641,7 +607,7 @@ const restorePointBinding = (binding: unknown): FixedPointBinding | null => {
     elementId,
     // legacy bindings don't have a mode, so only repair a malformed one
     ...(binding.mode != null && {
-      mode: restoreEnum(binding.mode, BIND_MODES, "orbit"),
+      mode: restoreEnum(binding.mode, BIND_MODES, "inside"),
     }),
   } as FixedPointBinding;
 };
@@ -689,9 +655,9 @@ const restoreFixedSegments = (
 
   const segments = new Map<number, FixedSegment>();
   for (const segment of fixedSegments) {
-    const start = isPlainObject(segment) ? restorePoint(segment.start) : null;
-    const end = isPlainObject(segment) ? restorePoint(segment.end) : null;
-    const index = isPlainObject(segment) ? toFiniteNumber(segment.index) : null;
+    const start = isRecordLike(segment) ? restorePoint(segment.start) : null;
+    const end = isRecordLike(segment) ? restorePoint(segment.end) : null;
+    const index = isRecordLike(segment) ? toFiniteNumber(segment.index) : null;
     if (
       start &&
       end &&
@@ -717,12 +683,12 @@ const restoreRoundness = (
   type: ExcalidrawElement["type"],
 ): ExcalidrawElement["roundness"] => {
   // any numeric type is kept, as newer versions may add algorithms
-  const roundnessType = isPlainObject(roundness)
+  const roundnessType = isRecordLike(roundness)
     ? toFiniteNumber(roundness.type)
     : toFiniteNumber(roundness);
 
   if (roundnessType !== null) {
-    const value = isPlainObject(roundness)
+    const value = isRecordLike(roundness)
       ? toFiniteNumber(roundness.value)
       : null;
     return {
@@ -748,7 +714,7 @@ const restoreImageScale = (scale: unknown): ExcalidrawImageElement["scale"] => {
 };
 
 const restoreImageCrop = (crop: unknown): ImageCrop | null => {
-  if (!isPlainObject(crop)) {
+  if (!isRecordLike(crop)) {
     return null;
   }
 
@@ -1534,7 +1500,7 @@ export const restoreElements = <T extends ExcalidrawElement>(
   const sourceElements = (
     Array.isArray(targetElements) ? (targetElements as unknown[]) : []
   ).reduce<T[]>((acc, element) => {
-    if (isPlainObject(element)) {
+    if (isRecordLike(element)) {
       const type = restoreElementType(element);
       if (type) {
         acc.push((type === element.type ? element : { ...element, type }) as T);
